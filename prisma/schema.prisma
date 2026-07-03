@@ -1,0 +1,177 @@
+// Схема БД платформы платного размещения анкет.
+// Документация: https://www.prisma.io/docs
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ---------- Пользователи ----------
+
+enum Role {
+  USER
+  ADMIN
+}
+
+model User {
+  id           String    @id @default(cuid())
+  email        String    @unique
+  passwordHash String
+  displayName  String?
+  role         Role      @default(USER)
+  // Возрастная верификация владельца/модели (KYC). Обязательна для 18+.
+  ageVerified  Boolean   @default(false)
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  profiles     Profile[]
+  orders       Order[]
+}
+
+// ---------- Тарифы размещения ----------
+
+model Plan {
+  id            String   @id @default(cuid())
+  code          String   @unique // например: "std-7", "std-30", "vip-30"
+  title         String
+  priceCents    Int              // цена в минимальных единицах валюты
+  currency      String   @default("EUR")
+  durationDays  Int              // на сколько дней публикуется анкета
+  isTop         Boolean  @default(false) // поднятие в топ/VIP-выделение
+  isActive      Boolean  @default(true)
+  sortOrder     Int      @default(0)
+
+  orders        Order[]
+}
+
+// ---------- Анкеты ----------
+
+enum ProfileStatus {
+  DRAFT            // черновик, ещё не оплачен
+  PENDING_PAYMENT  // ожидает оплаты
+  PENDING_REVIEW   // оплачен, ждёт модерации
+  PUBLISHED        // опубликован
+  EXPIRED          // срок размещения истёк
+  REJECTED         // отклонён модерацией
+  BANNED           // заблокирован
+}
+
+model Profile {
+  id          String        @id @default(cuid())
+  owner       User          @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  ownerId     String
+
+  title       String
+  description String        @db.Text
+  city        String
+  age         Int
+  services    String[]      // список услуг/тегов
+  priceFrom   Int?          // ориентировочная цена, в минимальных единицах
+  currency    String        @default("EUR")
+
+  // Контакты (можно скрывать за платным доступом на следующем этапе)
+  phone       String?
+  telegram    String?
+  whatsapp    String?
+
+  status      ProfileStatus @default(DRAFT)
+  isTop       Boolean       @default(false)
+  publishedAt DateTime?
+  expiresAt   DateTime?
+
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+
+  photos      Photo[]
+  orders      Order[]
+  moderation  ModerationLog[]
+
+  @@index([status, city])
+  @@index([status, isTop, publishedAt])
+}
+
+model Photo {
+  id         String   @id @default(cuid())
+  profile    Profile  @relation(fields: [profileId], references: [id], onDelete: Cascade)
+  profileId  String
+  url        String            // ключ/URL в S3-совместимом хранилище
+  approved   Boolean  @default(false)
+  sortOrder  Int      @default(0)
+  createdAt  DateTime @default(now())
+}
+
+// ---------- Заказы и платежи ----------
+
+enum OrderStatus {
+  CREATED
+  AWAITING_PAYMENT
+  PAID
+  FAILED
+  CANCELLED
+}
+
+model Order {
+  id          String      @id @default(cuid())
+  user        User        @relation(fields: [userId], references: [id])
+  userId      String
+  profile     Profile     @relation(fields: [profileId], references: [id], onDelete: Cascade)
+  profileId   String
+  plan        Plan        @relation(fields: [planId], references: [id])
+  planId      String
+
+  amountCents Int
+  currency    String      @default("EUR")
+  status      OrderStatus @default(CREATED)
+
+  createdAt   DateTime    @default(now())
+  updatedAt   DateTime    @updatedAt
+
+  payment     Payment?
+
+  @@index([status])
+}
+
+enum PaymentStatus {
+  PENDING
+  SUCCEEDED
+  FAILED
+  REFUNDED
+}
+
+model Payment {
+  id             String        @id @default(cuid())
+  order          Order         @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  orderId        String        @unique
+
+  provider       String                    // "mock" | "verotel" | "ccbill" | ...
+  providerRef    String?       @unique      // id транзакции у провайдера
+  status         PaymentStatus @default(PENDING)
+  amountCents    Int
+  currency       String        @default("EUR")
+  rawPayload     Json?                      // сырой вебхук для аудита
+
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+}
+
+// ---------- Модерация ----------
+
+enum ModerationAction {
+  APPROVE
+  REJECT
+  BAN
+}
+
+model ModerationLog {
+  id         String           @id @default(cuid())
+  profile    Profile          @relation(fields: [profileId], references: [id], onDelete: Cascade)
+  profileId  String
+  moderatorId String
+  action     ModerationAction
+  reason     String?
+  createdAt  DateTime         @default(now())
+}
